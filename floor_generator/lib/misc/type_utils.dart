@@ -22,14 +22,14 @@ extension DartTypeChecker on DartType {
     ]).isExactlyType(this);
   }
 
-  bool get isEnumType => _enumTypeChecker.isSuperTypeOf(this);
+  bool get isEnumType => element is EnumElement;
 
   bool get isUint8List => _uint8ListTypeChecker.isExactlyType(this);
-
 }
 
 extension StreamTypeChecker on DartType {
-  bool get isStream => !isVoid && _streamTypeChecker.isExactlyType(this);
+  bool get isStream =>
+      !(this is VoidType) && _streamTypeChecker.isExactlyType(this);
 }
 
 extension FlattenUtil on DartType {
@@ -63,5 +63,3 @@ final _doubleTypeChecker = _typeChecker(double);
 final _uint8ListTypeChecker = _typeChecker(Uint8List);
 
 final _streamTypeChecker = _typeChecker(Stream);
-
-final _enumTypeChecker = _typeChecker(Enum);

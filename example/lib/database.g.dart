@@ -6,21 +6,32 @@ part of 'database.dart';
 // FloorGenerator
 // **************************************************************************
 
+abstract class $FlutterDatabaseBuilderContract {
+  /// Adds migrations to the builder.
+  $FlutterDatabaseBuilderContract addMigrations(List<Migration> migrations);
+
+  /// Adds a database [Callback] to the builder.
+  $FlutterDatabaseBuilderContract addCallback(Callback callback);
+
+  /// Creates the database and initializes it.
+  Future<FlutterDatabase> build();
+}
+
 // ignore: avoid_classes_with_only_static_members
 class $FloorFlutterDatabase {
   /// Creates a database builder for a persistent database.
   /// Once a database is built, you should keep a reference to it and re-use it.
-  static _$FlutterDatabaseBuilder databaseBuilder(String name) =>
+  static $FlutterDatabaseBuilderContract databaseBuilder(String name) =>
       _$FlutterDatabaseBuilder(name);
 
   /// Creates a database builder for an in memory database.
   /// Information stored in an in memory database disappears when the process is killed.
   /// Once a database is built, you should keep a reference to it and re-use it.
-  static _$FlutterDatabaseBuilder inMemoryDatabaseBuilder() =>
+  static $FlutterDatabaseBuilderContract inMemoryDatabaseBuilder() =>
       _$FlutterDatabaseBuilder(null);
 }
 
-class _$FlutterDatabaseBuilder {
+class _$FlutterDatabaseBuilder implements $FlutterDatabaseBuilderContract {
   _$FlutterDatabaseBuilder(this.name);
 
   final String? name;
@@ -29,19 +40,19 @@ class _$FlutterDatabaseBuilder {
 
   Callback? _callback;
 
-  /// Adds migrations to the builder.
-  _$FlutterDatabaseBuilder addMigrations(List<Migration> migrations) {
+  @override
+  $FlutterDatabaseBuilderContract addMigrations(List<Migration> migrations) {
     _migrations.addAll(migrations);
     return this;
   }
 
-  /// Adds a database [Callback] to the builder.
-  _$FlutterDatabaseBuilder addCallback(Callback callback) {
+  @override
+  $FlutterDatabaseBuilderContract addCallback(Callback callback) {
     _callback = callback;
     return this;
   }
 
-  /// Creates the database and initializes it.
+  @override
   Future<FlutterDatabase> build() async {
     final path = name != null
         ? await sqfliteDatabaseFactory.getDatabasePath(name!)
@@ -65,10 +76,13 @@ class _$FlutterDatabase extends FlutterDatabase {
 
   MessagesDao? _messagesDaoInstance;
 
-  Future<sqflite.Database> open(String path, List<Migration> migrations,
-      [Callback? callback]) async {
+  Future<sqflite.Database> open(
+    String path,
+    List<Migration> migrations, [
+    Callback? callback,
+  ]) async {
     final databaseOptions = sqflite.OpenDatabaseOptions(
-      version: 1,
+      version: 2,
       onConfigure: (database) async {
         await database.execute('PRAGMA foreign_keys = ON');
         await callback?.onConfigure?.call(database);
@@ -84,10 +98,10 @@ class _$FlutterDatabase extends FlutterDatabase {
       },
       onCreate: (database, version) async {
         await database.execute(
-            'CREATE TABLE IF NOT EXISTS `Task` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `message` TEXT NOT NULL, `isRead` INTEGER NOT NULL, `timestamp` INTEGER NOT NULL, `type` INTEGER NOT NULL)');
+            'CREATE TABLE IF NOT EXISTS `Task` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `message` TEXT NOT NULL, `isRead` INTEGER, `timestamp` INTEGER NOT NULL, `status` INTEGER, `type` TEXT)');
 
         await database.execute(
-            'CREATE VIEW IF NOT EXISTS `messages` AS SELECT message as message FROM task');
+            'CREATE VIEW IF NOT EXISTS `messages` AS SELECT message FROM task');
 
         await callback?.onCreate?.call(database, version);
       },
@@ -107,17 +121,20 @@ class _$FlutterDatabase extends FlutterDatabase {
 }
 
 class _$TaskDao extends TaskDao {
-  _$TaskDao(this.database, this.changeListener)
-      : _queryAdapter = QueryAdapter(database, changeListener),
+  _$TaskDao(
+    this.database,
+    this.changeListener,
+  )   : _queryAdapter = QueryAdapter(database, changeListener),
         _taskInsertionAdapter = InsertionAdapter(
             database,
             'Task',
             (Task item) => <String, Object?>{
                   'id': item.id,
                   'message': item.message,
-                  'isRead': item.isRead ? 1 : 0,
+                  'isRead': item.isRead == null ? null : (item.isRead! ? 1 : 0),
                   'timestamp': _dateTimeConverter.encode(item.timestamp),
-                  'type': item.type.index
+                  'status': item.status?.index,
+                  'type': _taskTypeConverter.encode(item.type)
                 },
             changeListener),
         _taskUpdateAdapter = UpdateAdapter(
@@ -127,9 +144,10 @@ class _$TaskDao extends TaskDao {
             (Task item) => <String, Object?>{
                   'id': item.id,
                   'message': item.message,
-                  'isRead': item.isRead ? 1 : 0,
+                  'isRead': item.isRead == null ? null : (item.isRead! ? 1 : 0),
                   'timestamp': _dateTimeConverter.encode(item.timestamp),
-                  'type': item.type.index
+                  'status': item.status?.index,
+                  'type': _taskTypeConverter.encode(item.type)
                 },
             changeListener),
         _taskDeletionAdapter = DeletionAdapter(
@@ -139,9 +157,10 @@ class _$TaskDao extends TaskDao {
             (Task item) => <String, Object?>{
                   'id': item.id,
                   'message': item.message,
-                  'isRead': item.isRead ? 1 : 0,
+                  'isRead': item.isRead == null ? null : (item.isRead! ? 1 : 0),
                   'timestamp': _dateTimeConverter.encode(item.timestamp),
-                  'type': item.type.index
+                  'status': item.status?.index,
+                  'type': _taskTypeConverter.encode(item.type)
                 },
             changeListener);
 
@@ -162,10 +181,13 @@ class _$TaskDao extends TaskDao {
     return _queryAdapter.query('SELECT * FROM task WHERE id = ?1',
         mapper: (Map<String, Object?> row) => Task(
             row['id'] as int?,
-            (row['isRead'] as int) != 0,
+            row['isRead'] == null ? null : (row['isRead'] as int) != 0,
             row['message'] as String,
             _dateTimeConverter.decode(row['timestamp'] as int),
-            TaskType.values[row['type'] as int]),
+            row['status'] == null
+                ? null
+                : TaskStatus.values[row['status'] as int],
+            _taskTypeConverter.decode(row['type'] as String?)),
         arguments: [id]);
   }
 
@@ -174,10 +196,13 @@ class _$TaskDao extends TaskDao {
     return _queryAdapter.queryList('SELECT * FROM task',
         mapper: (Map<String, Object?> row) => Task(
             row['id'] as int?,
-            (row['isRead'] as int) != 0,
+            row['isRead'] == null ? null : (row['isRead'] as int) != 0,
             row['message'] as String,
             _dateTimeConverter.decode(row['timestamp'] as int),
-            TaskType.values[row['type'] as int]));
+            row['status'] == null
+                ? null
+                : TaskStatus.values[row['status'] as int],
+            _taskTypeConverter.decode(row['type'] as String?)));
   }
 
   @override
@@ -185,26 +210,51 @@ class _$TaskDao extends TaskDao {
     return _queryAdapter.queryListStream('SELECT * FROM task',
         mapper: (Map<String, Object?> row) => Task(
             row['id'] as int?,
-            (row['isRead'] as int) != 0,
+            row['isRead'] == null ? null : (row['isRead'] as int) != 0,
             row['message'] as String,
             _dateTimeConverter.decode(row['timestamp'] as int),
-            TaskType.values[row['type'] as int]),
-        queryableName: 'Task',
+            row['status'] == null
+                ? null
+                : TaskStatus.values[row['status'] as int],
+            _taskTypeConverter.decode(row['type'] as String?)),
+        queryableName: 'task',
         isView: false);
   }
 
   @override
-  Stream<List<Task>> findAllTasksByTypeAsStream(TaskType type) {
-    return _queryAdapter.queryListStream('SELECT * FROM task WHERE type = ?1',
+  Stream<int?> findUniqueMessagesCountAsStream() {
+    return _queryAdapter.queryStream('SELECT DISTINCT COUNT(message) FROM task',
+        mapper: (Map<String, Object?> row) => row.values.first as int,
+        queryableName: 'task',
+        isView: false);
+  }
+
+  @override
+  Stream<List<Task>> findAllTasksByStatusAsStream(TaskStatus status) {
+    return _queryAdapter.queryListStream('SELECT * FROM task WHERE status = ?1',
         mapper: (Map<String, Object?> row) => Task(
             row['id'] as int?,
-            (row['isRead'] as int) != 0,
+            row['isRead'] == null ? null : (row['isRead'] as int) != 0,
             row['message'] as String,
             _dateTimeConverter.decode(row['timestamp'] as int),
-            TaskType.values[row['type'] as int]),
-        arguments: [type.index],
-        queryableName: 'Task',
+            row['status'] == null
+                ? null
+                : TaskStatus.values[row['status'] as int],
+            _taskTypeConverter.decode(row['type'] as String?)),
+        arguments: [status.index],
+        queryableName: 'task',
         isView: false);
+  }
+
+  @override
+  Future<int?> updateTypeById(
+    TaskType type,
+    int id,
+  ) async {
+    return _queryAdapter.query(
+        'UPDATE OR ABORT Task SET type = ?1 WHERE id = ?2',
+        mapper: (Map<String, Object?> row) => row.values.first as int,
+        arguments: [type.index, id]);
   }
 
   @override
@@ -239,8 +289,10 @@ class _$TaskDao extends TaskDao {
 }
 
 class _$MessagesDao extends MessagesDao {
-  _$MessagesDao(this.database, this.changeListener)
-      : _queryAdapter = QueryAdapter(database);
+  _$MessagesDao(
+    this.database,
+    this.changeListener,
+  ) : _queryAdapter = QueryAdapter(database);
 
   final sqflite.DatabaseExecutor database;
 
@@ -258,3 +310,4 @@ class _$MessagesDao extends MessagesDao {
 
 // ignore_for_file: unused_element
 final _dateTimeConverter = DateTimeConverter();
+final _taskTypeConverter = TaskTypeConverter();

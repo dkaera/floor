@@ -1,5 +1,4 @@
 import 'package:example/database.dart';
-import 'package:example/messages_dao.dart';
 import 'package:example/task.dart';
 import 'package:example/task_dao.dart';
 import 'package:flutter/material.dart';
@@ -9,25 +8,23 @@ Future<void> main() async {
 
   final database = await $FloorFlutterDatabase
       .databaseBuilder('flutter_database.db')
-      .build();
+      .addMigrations([messagesMigration]).build();
   final dao = database.taskDao;
-  final messagesDao = database.messagesDao;
 
-  runApp(FloorApp(dao, messagesDao));
+  for (final message in await database.messagesDao.findAlMessages()) {
+    debugPrint('Message ${message.message}');
+  }
+
+  runApp(FloorApp(dao));
 }
 
 class FloorApp extends StatelessWidget {
   final TaskDao dao;
-  final MessagesDao messagesDao;
 
-  const FloorApp(this.dao, this.messagesDao);
+  const FloorApp(this.dao, {super.key});
 
   @override
   Widget build(BuildContext context) {
-    messagesDao.findAlMessages().then((result) {
-      return result.map((e) => debugPrint('Message ${e.message}'));
-    });
-
     return MaterialApp(
       title: 'Floor Demo',
       theme: ThemeData(primarySwatch: Colors.blueGrey),
@@ -44,28 +41,36 @@ class TasksWidget extends StatefulWidget {
   final TaskDao dao;
 
   const TasksWidget({
-    Key? key,
+    super.key,
     required this.title,
     required this.dao,
-  }) : super(key: key);
+  });
 
   @override
   State<StatefulWidget> createState() => TasksWidgetState();
 }
 
 class TasksWidgetState extends State<TasksWidget> {
-  TaskType? _selectedType;
+  TaskStatus? _selectedType;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.title),
+        centerTitle: true,
+        leading: Align(
+          alignment: Alignment.center,
+          child: StreamBuilder(
+              stream: widget.dao.findUniqueMessagesCountAsStream(),
+              builder: (_, snapshot) => Text('count: ${snapshot.data ?? 0}')),
+        ),
         actions: <Widget>[
           PopupMenuButton<int>(
             itemBuilder: (context) {
               return List.generate(
-                TaskType.values.length + 1, //Uses increment to handle All types
+                TaskStatus.values.length +
+                    1, //Uses increment to handle All types
                 (index) {
                   return PopupMenuItem<int>(
                     value: index,
@@ -98,18 +103,18 @@ class TasksWidgetState extends State<TasksWidget> {
     );
   }
 
-  TaskType _getMenuType(int index) => TaskType.values[index - 1];
+  TaskStatus _getMenuType(int index) => TaskStatus.values[index - 1];
 }
 
 class TasksListView extends StatelessWidget {
   final TaskDao dao;
-  final TaskType? selectedType;
+  final TaskStatus? selectedType;
 
   const TasksListView({
-    Key? key,
+    super.key,
     required this.dao,
     required this.selectedType,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -117,7 +122,7 @@ class TasksListView extends StatelessWidget {
       child: StreamBuilder<List<Task>>(
         stream: selectedType == null
             ? dao.findAllTasksAsStream()
-            : dao.findAllTasksByTypeAsStream(selectedType!),
+            : dao.findAllTasksByStatusAsStream(selectedType!),
         builder: (_, snapshot) {
           if (!snapshot.hasData) return Container();
 
@@ -143,10 +148,10 @@ class TaskListCell extends StatelessWidget {
   final TaskDao dao;
 
   const TaskListCell({
-    Key? key,
+    super.key,
     required this.task,
     required this.dao,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -156,28 +161,28 @@ class TaskListCell extends StatelessWidget {
         padding: const EdgeInsets.only(left: 16),
         color: Colors.green,
         child: const Align(
+          alignment: Alignment.centerLeft,
           child: Text(
             'Change status',
             style: TextStyle(color: Colors.white),
           ),
-          alignment: Alignment.centerLeft,
         ),
       ),
       secondaryBackground: Container(
         padding: const EdgeInsets.only(right: 16),
         color: Colors.red,
         child: const Align(
+          alignment: Alignment.centerRight,
           child: Text(
             'Delete',
             style: TextStyle(color: Colors.white),
           ),
-          alignment: Alignment.centerRight,
         ),
       ),
       direction: DismissDirection.horizontal,
       child: ListTile(
         title: Text(task.message),
-        subtitle: Text('Status: ${task.type.title}'),
+        subtitle: Text('Status: ${task.statusTitle}'),
         trailing: Text(task.timestamp.toIso8601String()),
       ),
       confirmDismiss: (direction) async {
@@ -188,17 +193,19 @@ class TaskListCell extends StatelessWidget {
             statusMessage = 'Removed task';
             break;
           case DismissDirection.startToEnd:
-            final tasksLength = TaskType.values.length;
-            final nextIndex = (tasksLength + task.type.index + 1) % tasksLength;
-            final taskCopy = task.copyWith(type: TaskType.values[nextIndex]);
+            final tasksLength = TaskStatus.values.length;
+            final nextIndex =
+                (tasksLength + task.statusIndex + 1) % tasksLength;
+            final taskCopy =
+                task.copyWith(status: TaskStatus.values[nextIndex]);
             await dao.updateTask(taskCopy);
-            statusMessage = 'Updated task status by: ${taskCopy.type.title}';
+            statusMessage = 'Updated task status by: ${taskCopy.statusTitle}';
             break;
           default:
             break;
         }
 
-        if (statusMessage != null) {
+        if (statusMessage != null && context.mounted) {
           final scaffoldMessengerState = ScaffoldMessenger.of(context);
           scaffoldMessengerState.hideCurrentSnackBar();
           scaffoldMessengerState.showSnackBar(
@@ -216,10 +223,9 @@ class TasksTextField extends StatelessWidget {
   final TaskDao dao;
 
   TasksTextField({
-    Key? key,
+    super.key,
     required this.dao,
-  })  : _textEditingController = TextEditingController(),
-        super(key: key);
+  }) : _textEditingController = TextEditingController();
 
   @override
   Widget build(BuildContext context) {
@@ -261,7 +267,7 @@ class TasksTextField extends StatelessWidget {
     if (message.trim().isEmpty) {
       _textEditingController.clear();
     } else {
-      final task = Task.optional(message: message);
+      final task = Task.optional(message: message, type: TaskType.task);
       await dao.insertTask(task);
       _textEditingController.clear();
     }
